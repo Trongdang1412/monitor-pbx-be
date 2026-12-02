@@ -72,6 +72,14 @@ func addCustomer(w *where, r *http.Request, col string) {
 	}
 }
 
+// addAgentScope: agent chỉ thấy cuộc gọi có caller hoặc callee là máy lẻ của mình.
+// prefix là tiền tố bảng của cột, ví dụ "c." (hoặc "" nếu không cần).
+func addAgentScope(w *where, r *http.Request, prefix string) {
+	if ext, isAgent := agentExtension(r); isAgent {
+		w.add("("+prefix+"caller = ? OR "+prefix+"callee = ?)", ext)
+	}
+}
+
 func addNum(w *where, r *http.Request, param, cond string) {
 	if v := r.URL.Query().Get(param); v != "" {
 		if n, err := strconv.ParseFloat(v, 64); err == nil {
@@ -161,9 +169,16 @@ func (a *API) ccu(w http.ResponseWriter, r *http.Request) {
 		At         time.Time    `json:"at"`
 	}{ByCustomer: []byCustomer{}, Calls: []activeCall{}, At: time.Now()}
 
+	// agent chỉ thấy cuộc gọi có caller/callee là máy lẻ của mình
+	scope, args := "", []any{}
+	if ext, isAgent := agentExtension(r); isAgent {
+		scope = " AND (a.caller = $1 OR a.callee = $1)"
+		args = append(args, ext)
+	}
+
 	err := a.db.QueryRow(ctx, `SELECT count(*),
 		count(*) FILTER (WHERE state='RINGING'),
-		count(*) FILTER (WHERE state='ANSWERED') FROM active_calls`).
+		count(*) FILTER (WHERE state='ANSWERED') FROM active_calls a WHERE true`+scope, args...).
 		Scan(&res.Total, &res.Ringing, &res.Answered)
 	if err != nil {
 		writeErr(w, err)
@@ -171,8 +186,8 @@ func (a *API) ccu(w http.ResponseWriter, r *http.Request) {
 	}
 
 	rows, err := a.db.Query(ctx, `SELECT c.id, c.name, count(a.id)
-		FROM customers c LEFT JOIN active_calls a ON a.customer_id = c.id
-		GROUP BY c.id, c.name ORDER BY count(a.id) DESC, c.name`)
+		FROM customers c LEFT JOIN active_calls a ON a.customer_id = c.id`+scope+`
+		GROUP BY c.id, c.name ORDER BY count(a.id) DESC, c.name`, args...)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -186,7 +201,8 @@ func (a *API) ccu(w http.ResponseWriter, r *http.Request) {
 
 	rows, err = a.db.Query(ctx, `SELECT a.id, COALESCE(c.name,''), a.caller, a.callee, a.start_time, a.state
 		FROM active_calls a LEFT JOIN customers c ON c.id = a.customer_id
-		ORDER BY a.start_time LIMIT 100`)
+		WHERE true`+scope+`
+		ORDER BY a.start_time LIMIT 100`, args...)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -225,9 +241,13 @@ func (a *API) ccuHistory(w http.ResponseWriter, r *http.Request) {
 	extra := ""
 	if v := r.URL.Query().Get("customer_id"); v != "" {
 		if id, err := strconv.Atoi(v); err == nil {
-			extra = "AND c.customer_id = $4"
 			args = append(args, id)
+			extra += fmt.Sprintf(" AND c.customer_id = $%d", len(args))
 		}
+	}
+	if ext, isAgent := agentExtension(r); isAgent {
+		args = append(args, ext)
+		extra += fmt.Sprintf(" AND (c.caller = $%d OR c.callee = $%d)", len(args), len(args))
 	}
 
 	rows, err := a.db.Query(r.Context(), fmt.Sprintf(q, extra), args...)
@@ -260,6 +280,7 @@ func (a *API) summary(w http.ResponseWriter, r *http.Request) {
 	wh.add("start_time >= ?", from)
 	wh.add("start_time < ?", to)
 	addCustomer(wh, r, "customer_id")
+	addAgentScope(wh, r, "")
 
 	type sum struct {
 		TotalCalls    int     `json:"total_calls"`
@@ -364,6 +385,7 @@ func (a *API) cdrList(w http.ResponseWriter, r *http.Request) {
 		wh.add("c.start_time < ?", to)
 	}
 	addCustomer(wh, r, "c.customer_id")
+	addAgentScope(wh, r, "c.")
 	if v := strings.TrimSpace(q.Get("caller")); v != "" {
 		wh.add("c.caller ILIKE ?", "%"+v+"%")
 	}

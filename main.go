@@ -7,6 +7,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -30,12 +31,18 @@ func writeErr(w http.ResponseWriter, err error) {
 	writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
 }
 
-// CORS đơn giản để frontend chạy ở domain/cổng khác vẫn gọi được API
+// CORS để frontend chạy ở domain/cổng khác vẫn gọi được API.
+// Đăng nhập dùng cookie, nên khi frontend khác origin phải đặt CORS_ORIGIN đúng địa chỉ frontend
+// (ví dụ http://10.0.0.5:5173); với "*" trình duyệt không gửi cookie, chỉ dùng được khi cùng domain.
 func cors(next http.Handler) http.Handler {
 	origin := getenv("CORS_ORIGIN", "*")
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", origin)
-		w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
+		if origin != "*" {
+			w.Header().Set("Access-Control-Allow-Credentials", "true")
+			w.Header().Add("Vary", "Origin")
+		}
+		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
 		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
@@ -45,6 +52,19 @@ func cors(next http.Handler) http.Handler {
 		next.ServeHTTP(w, r)
 		log.Printf("%s %s (%s)", r.Method, r.URL.RequestURI(), time.Since(start).Round(time.Millisecond))
 	})
+}
+
+// parseSameSite đọc COOKIE_SAMESITE: lax (mặc định), strict, none.
+// "none" chỉ cần khi frontend và backend khác site, và bắt buộc COOKIE_SECURE=true (HTTPS).
+func parseSameSite(v string) http.SameSite {
+	switch strings.ToLower(v) {
+	case "strict":
+		return http.SameSiteStrictMode
+	case "none":
+		return http.SameSiteNoneMode
+	default:
+		return http.SameSiteLaxMode
+	}
 }
 
 func main() {
@@ -75,16 +95,43 @@ func main() {
 		}
 	})
 
+	// Phiên đăng nhập
+	sessionTTL, err := time.ParseDuration(getenv("SESSION_TTL", "12h"))
+	if err != nil {
+		log.Fatalf("SESSION_TTL không hợp lệ: %v", err)
+	}
+	auth := NewAuth(db, sessionTTL,
+		getenv("COOKIE_SECURE", "false") == "true", // bật "true" khi chạy HTTPS
+		parseSameSite(getenv("COOKIE_SAMESITE", "lax")))
+	go func() {
+		for !api.ready.Load() { // chờ DB sẵn sàng rồi mới dọn phiên định kỳ
+			time.Sleep(5 * time.Second)
+		}
+		auth.cleanupSessions(ctx, time.Hour)
+	}()
+
 	mux := http.NewServeMux()
+	// Không cần đăng nhập
 	mux.HandleFunc("GET /api/health", api.health)
-	mux.HandleFunc("GET /api/customers", api.customers)
-	mux.HandleFunc("GET /api/hangup-causes", api.hangupCauses)
-	mux.HandleFunc("GET /api/ccu", api.ccu)
-	mux.HandleFunc("GET /api/ccu/history", api.ccuHistory)
-	mux.HandleFunc("GET /api/summary", api.summary)
-	mux.HandleFunc("GET /api/cdr", api.cdrList)
+	mux.HandleFunc("POST /api/login", auth.handleLogin)
+	mux.HandleFunc("POST /api/logout", auth.handleLogout)
+	// Cần đăng nhập (agent chỉ thấy cuộc gọi của máy lẻ mình)
+	mux.HandleFunc("GET /api/me", auth.requireAuth(auth.handleMe))
+	mux.HandleFunc("GET /api/customers", auth.requireAuth(api.customers))
+	mux.HandleFunc("GET /api/hangup-causes", auth.requireAuth(api.hangupCauses))
+	mux.HandleFunc("GET /api/ccu", auth.requireAuth(api.ccu))
+	mux.HandleFunc("GET /api/ccu/history", auth.requireAuth(api.ccuHistory))
+	mux.HandleFunc("GET /api/summary", auth.requireAuth(api.summary))
+	mux.HandleFunc("GET /api/cdr", auth.requireAuth(api.cdrList))
+	// Cần role admin trở lên
+	mux.HandleFunc("GET /api/users", auth.requireRole(RoleAdmin, api.usersList))
 
 	port := getenv("PORT", "8080")
 	log.Printf("monitor-pbx-be đang chạy tại :%s", port)
-	log.Fatal(http.ListenAndServe(":"+port, cors(api.requireDB(mux))))
+	srv := &http.Server{
+		Addr:              ":" + port,
+		Handler:           cors(api.requireDB(mux)),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	log.Fatal(srv.ListenAndServe())
 }

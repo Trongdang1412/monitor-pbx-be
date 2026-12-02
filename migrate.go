@@ -41,6 +41,10 @@ func migrate(ctx context.Context, db *pgxpool.Pool, seed bool) error {
 	}
 	log.Println("Schema OK")
 
+	if err := bootstrapSuperadmin(ctx, db); err != nil {
+		return fmt.Errorf("tạo superadmin: %w", err)
+	}
+
 	if !seed {
 		return nil
 	}

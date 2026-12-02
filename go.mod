@@ -2,7 +2,10 @@ module monitor-pbx-be
 
 go 1.25.0
 
-require github.com/jackc/pgx/v5 v5.13.0
+require (
+	github.com/jackc/pgx/v5 v5.13.0
+	golang.org/x/crypto v0.55.0
+)
 
 require (
 	github.com/jackc/pgpassfile v1.0.0 // indirect
