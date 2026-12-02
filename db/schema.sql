@@ -39,3 +39,40 @@ CREATE TABLE IF NOT EXISTS active_calls (
     start_time   TIMESTAMPTZ NOT NULL DEFAULT now(),
     state        VARCHAR(20) NOT NULL DEFAULT 'ANSWERED'  -- RINGING / ANSWERED
 );
+
+-- Tài khoản đăng nhập
+-- Cấp bậc role (cao -> thấp): superadmin > admin > viewer, agent
+--   superadmin: xem toàn bộ, quản lý mọi tài khoản
+--   admin     : xem toàn bộ, chỉ quản lý viewer và agent
+--   viewer    : xem toàn bộ
+--   agent     : chỉ xem cuộc gọi có caller hoặc callee = extension của mình
+CREATE TABLE IF NOT EXISTS users (
+    id            SERIAL PRIMARY KEY,
+    username      VARCHAR(50)  NOT NULL,
+    password_hash TEXT         NOT NULL,              -- bcrypt, không lưu mật khẩu thô
+    full_name     VARCHAR(100),
+    role          VARCHAR(20)  NOT NULL
+                  CHECK (role IN ('superadmin', 'admin', 'viewer', 'agent')),
+    extension     VARCHAR(30),                        -- số máy lẻ, bắt buộc với agent
+    is_active     BOOLEAN      NOT NULL DEFAULT TRUE, -- khoá tài khoản thay vì xoá
+    last_login_at TIMESTAMPTZ,
+    created_at    TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    updated_at    TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    CONSTRAINT users_agent_needs_extension CHECK (role <> 'agent' OR extension IS NOT NULL)
+);
+
+-- Tên đăng nhập không phân biệt hoa thường
+CREATE UNIQUE INDEX IF NOT EXISTS users_username_lower_key ON users (lower(username));
+
+-- Phiên đăng nhập: trình duyệt giữ token trong cookie HttpOnly, DB chỉ lưu SHA-256 của token
+CREATE TABLE IF NOT EXISTS sessions (
+    token_hash BYTEA       PRIMARY KEY,
+    user_id    INT         NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    expires_at TIMESTAMPTZ NOT NULL,
+    ip         VARCHAR(45),
+    user_agent TEXT
+);
+
+CREATE INDEX IF NOT EXISTS sessions_user_id_idx    ON sessions (user_id);
+CREATE INDEX IF NOT EXISTS sessions_expires_at_idx ON sessions (expires_at);

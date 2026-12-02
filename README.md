@@ -11,7 +11,8 @@ Chỉ cần tạo sẵn một database rỗng, không phải chạy file SQL b�
 
 ```bash
 CGO_ENABLED=0 go build -o monitor-pbx-be .
-DB_HOST=localhost DB_USER=postgres DB_PASSWORD=secret DB_NAME=monitor_pbx SEED=true ./monitor-pbx-be
+DB_HOST=localhost DB_USER=postgres DB_PASSWORD=secret DB_NAME=monitor_pbx SEED=true \
+  ADMIN_PASSWORD='mat-khau-dai-it-nhat-12-ky-tu' ./monitor-pbx-be
 ```
 
 ## Biến môi trường
@@ -25,15 +26,37 @@ DB_HOST=localhost DB_USER=postgres DB_PASSWORD=secret DB_NAME=monitor_pbx SEED=t
 | `DATABASE_URL` | — | Nếu đặt sẽ thay cho các biến `DB_*` |
 | `SEED` | `false` | `true` = nạp dữ liệu mẫu nếu DB chưa có dữ liệu |
 | `SIMULATE` | `false` | `true` = giả lập cuộc gọi để CCU thay đổi realtime |
-| `CORS_ORIGIN` | `*` | |
+| `CORS_ORIGIN` | `*` | Frontend khác origin: đặt đúng địa chỉ frontend (với `*` trình duyệt không gửi cookie đăng nhập) |
+| `ADMIN_USERNAME` | `superadmin` | Chỉ dùng khi bảng `users` còn trống |
+| `ADMIN_PASSWORD` | — | Tạo superadmin đầu tiên khi bảng `users` còn trống (≥ 12 ký tự) |
+| `SESSION_TTL` | `12h` | Thời gian sống của phiên đăng nhập |
+| `COOKIE_SECURE` | `false` | `true` khi chạy HTTPS |
+| `COOKIE_SAMESITE` | `lax` | `none` chỉ khi frontend và backend khác site (cần `COOKIE_SECURE=true`) |
 
 File SQL (`db/schema.sql`, `db/seed.sql`) được nhúng sẵn trong binary.
+
+## Đăng nhập và phân quyền
+
+Đăng nhập bằng cookie phiên `pbx_session` (HttpOnly). DB chỉ lưu SHA-256 của token, mật khẩu băm bằng bcrypt.
+
+| Role | Dữ liệu được xem | Quản lý tài khoản |
+|---|---|---|
+| `superadmin` | Toàn bộ | Mọi tài khoản |
+| `admin` | Toàn bộ | `viewer`, `agent` |
+| `viewer` | Toàn bộ | Không |
+| `agent` | Chỉ cuộc gọi có `caller`/`callee` = máy lẻ (`extension`) của mình | Không |
+
+Mọi API dưới đây (trừ `health`, `login`, `logout`) trả `401` khi chưa đăng nhập.
 
 ## API
 
 | Path | Tham số |
 |---|---|
 | `GET /api/health` | |
+| `POST /api/login` | body JSON `username`, `password` |
+| `POST /api/logout` | |
+| `GET /api/me` | |
+| `GET /api/users` | chỉ `admin` trở lên |
 | `GET /api/customers` | |
 | `GET /api/hangup-causes` | |
 | `GET /api/ccu` | |
